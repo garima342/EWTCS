@@ -1,5 +1,6 @@
 // Supervisor Bed Overview Component
 // Epic 1: Nurse Desk Bed Dashboard (US-1.7)
+// US-7.2: Added bed history access for correction workflow
 // Purpose: Read-only bed status view for supervisors — shows delays,
 //   bottleneck beds, and recorded reasons for delay.
 
@@ -10,10 +11,13 @@ import { BedGridStats } from './BedGridStats'
 import { BedStatusLegend } from './BedStatusLegend'
 import { BottleneckPanel } from './BottleneckPanel'
 import { BedCard } from './BedCard'
+import { BedHistoryModal } from './BedHistoryModal'
 import { Button } from '@/shared/components/ui/button'
-import { RefreshCw } from 'lucide-react'
-import type { BedGridData } from '../types/bed'
+import { RefreshCw, History } from 'lucide-react'
+import type { BedGridData, BedWithElapsedTime } from '../types/bed'
+import type { BedHistoryLogWithCorrections } from '../types/correction'
 import { getBedGridData } from '../actions/bed-grid-actions'
+import { fetchBedHistory } from '../actions/history-actions'
 import { getBedStatistics } from '../lib/utils'
 import { useState, useCallback, useMemo } from 'react'
 
@@ -26,6 +30,11 @@ export function SupervisorBedOverview({ initialData }: SupervisorBedOverviewProp
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [, startTransition] = useTransition()
 
+  // US-7.2: History modal state
+  const [historyBed, setHistoryBed] = useState<BedWithElapsedTime | null>(null)
+  const [historyLogs, setHistoryLogs] = useState<BedHistoryLogWithCorrections[]>([])
+  const [isHistoryLoading, setIsHistoryLoading] = useState(false)
+
   const stats = useMemo(() => getBedStatistics(data.beds), [data.beds])
 
   const handleRefresh = useCallback(async () => {
@@ -37,6 +46,20 @@ export function SupervisorBedOverview({ initialData }: SupervisorBedOverviewProp
       }
     } finally {
       setIsRefreshing(false)
+    }
+  }, [])
+
+  // US-7.2: Open bed history modal
+  const handleViewHistory = useCallback(async (bed: BedWithElapsedTime) => {
+    setHistoryBed(bed)
+    setIsHistoryLoading(true)
+    try {
+      const result = await fetchBedHistory(bed.id)
+      if (result.success && result.data) {
+        setHistoryLogs(result.data)
+      }
+    } finally {
+      setIsHistoryLoading(false)
     }
   }, [])
 
@@ -81,7 +104,17 @@ export function SupervisorBedOverview({ initialData }: SupervisorBedOverviewProp
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
             {delayedBeds.map(bed => (
-              <BedCard key={bed.id} bed={bed} />
+              <div key={bed.id} className="relative group">
+                <BedCard bed={bed} />
+                <button
+                  onClick={() => handleViewHistory(bed)}
+                  className="absolute top-2 right-2 p-1.5 bg-zinc-800/80 hover:bg-zinc-700 text-zinc-400 hover:text-blue-400 rounded-md opacity-0 group-hover:opacity-100 transition-all"
+                  title="View history"
+                  aria-label={`View history for bed ${bed.bedNumber}`}
+                >
+                  <History className="h-3.5 w-3.5" />
+                </button>
+              </div>
             ))}
           </div>
         </div>
@@ -92,6 +125,19 @@ export function SupervisorBedOverview({ initialData }: SupervisorBedOverviewProp
           <p className="text-zinc-400">🎉 No delayed beds — all patients are on track.</p>
         </div>
       )}
+
+      {/* US-7.2: Bed History with corrections */}
+      <BedHistoryModal
+        isOpen={historyBed !== null}
+        onClose={() => { setHistoryBed(null); setHistoryLogs([]) }}
+        bedNumber={historyBed?.bedNumber ?? null}
+        bedId={historyBed?.id ?? null}
+        history={historyLogs}
+        stages={data.stages}
+        userRole="supervisor"
+        isLoading={isHistoryLoading}
+        onHistoryUpdated={setHistoryLogs}
+      />
     </div>
   )
 }
