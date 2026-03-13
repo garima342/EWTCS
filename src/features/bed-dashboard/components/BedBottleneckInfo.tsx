@@ -1,13 +1,13 @@
+'use client'
+
+import { useEffect, useState } from 'react'
 import { Hourglass } from 'lucide-react'
 import { cn } from '@/shared/lib/utils'
 import { formatElapsedTime } from '../lib/utils'
 import type { DispositionDelayReason } from '../types/bed'
 import { DISPOSITION_DELAY_REASON_LABELS } from '../types/bed'
-
-const REASON_OPTIONS = Object.entries(DISPOSITION_DELAY_REASON_LABELS) as [
-  DispositionDelayReason,
-  string,
-][]
+import { getActiveDelayReasonOptions } from '../actions/delay-reason-options-actions'
+import type { DelayReasonOption } from '../actions/delay-reason-options-actions'
 
 interface BedBottleneckInfoProps {
   bedId: string
@@ -23,21 +23,28 @@ export function BedBottleneckInfo({
   dispositionDelayReason,
   onReasonSelect,
 }: BedBottleneckInfoProps) {
+  const [reasonOptions, setReasonOptions] = useState<DelayReasonOption[]>([])
+
+  useEffect(() => {
+    if (onReasonSelect) {
+      getActiveDelayReasonOptions().then(setReasonOptions)
+    }
+  }, [onReasonSelect])
+
   return (
     <>
-      {/* US-1.6: Disposition bottleneck badge */}
-      <div className="mt-1 flex items-center gap-1 rounded bg-amber-900/40 border border-amber-700/50 px-2 py-0.5">
-        <Hourglass className="h-3 w-3 text-amber-400 shrink-0" aria-hidden="true" />
-        <span className="text-[10px] font-semibold text-amber-300">
+      <div className="mt-1 flex items-center gap-1 rounded bg-amber-100 dark:bg-amber-900/40 border border-amber-300 dark:border-amber-700/50 px-2 py-0.5">
+        <Hourglass className="h-3 w-3 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
+        <span className="text-[10px] font-semibold text-amber-800 dark:text-amber-300">
           Disposition Hold · {formatElapsedTime(dispositionElapsedMs ?? null)}
         </span>
       </div>
 
-      {/* US-1.7: Inline reason selector when handler provided */}
+      {/* US-1.7: Inline reason selector — DB-driven, no free text (EPIC-17) */}
       {onReasonSelect && (
         <select
           className={cn(
-            'mt-1 w-full rounded border border-amber-700/50 bg-zinc-900 px-1.5 py-1 text-[10px] text-zinc-200',
+            'mt-1 w-full rounded border border-amber-300 dark:border-amber-700/50 bg-background px-1.5 py-1 text-[10px] text-foreground',
             'focus:outline-none focus:ring-1 focus:ring-amber-500',
           )}
           aria-label="Select disposition delay reason"
@@ -49,20 +56,18 @@ export function BedBottleneckInfo({
           }}
         >
           <option value="" disabled>
-            Select reason…
+            {reasonOptions.length === 0 ? 'Loading…' : 'Select reason…'}
           </option>
-          {REASON_OPTIONS.map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
+          {reasonOptions.map(opt => (
+            <option key={opt.id} value={opt.value}>{opt.label}</option>
           ))}
         </select>
       )}
 
       {/* Show recorded reason label when no handler (read-only) */}
       {!onReasonSelect && dispositionDelayReason && (
-        <p className="text-[10px] text-amber-400/80">
-          {DISPOSITION_DELAY_REASON_LABELS[dispositionDelayReason]}
+        <p className="text-[10px] text-amber-600 dark:text-amber-400/80">
+          {DISPOSITION_DELAY_REASON_LABELS[dispositionDelayReason] ?? dispositionDelayReason}
         </p>
       )}
     </>

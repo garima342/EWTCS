@@ -1,7 +1,4 @@
-// Bed Card Component
-// Epic 1: Nurse Desk Bed Dashboard
-// Epic 6: US-6.5 — temporary (surge) beds shown with orange badge + border
-//          US-6.6 — virtual (hallway/stretcher) beds shown with purple badge + border
+// Epic 6: US-6.5 temporary (orange) / US-6.6 virtual (purple) beds
 // US-4.3: Blinking animation with acknowledge support
 import { memo, useState, useEffect, useCallback, type MouseEvent } from 'react'
 import { Card, CardContent } from '@/shared/components/ui/card'
@@ -12,16 +9,14 @@ import { useElapsedTime } from '../hooks/useElapsedTime'
 import { CleaningActions, isCleaningStage } from './CleaningActions'
 import { BedBottleneckInfo } from './BedBottleneckInfo'
 import { BedCardVisualBadges } from './BedCardVisualBadges'
+import { BedCardUndoSection } from './BedCardUndoSection'
 import { cn } from '@/shared/lib/utils'
 import { highlightMatch } from '../lib/highlight-match'
 import { StageIcon } from './StageIcon'
 
 const ACKNOWLEDGE_PAUSE_MS = 30_000
 
-/** Controls which time information is shown on the bed card.
- * - 'nurse'      → "In Stage" (time in current stage, from lastStageChange). Resets on every stage change.
- * - 'supervisor' → Both "In Stage" AND "Patient Total" (total time since admission, from patientStartTime).
- */
+/** 'nurse' = In Stage timer only. 'supervisor' = In Stage + Patient Total (since admission). */
 export type BedCardViewMode = 'nurse' | 'supervisor'
 
 interface BedCardProps {
@@ -29,26 +24,26 @@ interface BedCardProps {
   onClick?: (bed: BedWithElapsedTime) => void
   onContextMenu?: (event: MouseEvent<HTMLDivElement>, bed: BedWithElapsedTime) => void
   onReasonSelect?: (bedId: string, reason: DispositionDelayReason) => void
-  onMarkClean?: (bedId: string) => void
-  isMarkCleanUpdating?: boolean
   showUpdated?: boolean
   errorMessage?: string | null
   searchQuery?: string
   showUndo?: boolean
   onUndo?: () => void
   undoTimerSeconds?: number
+  /** True while the undo API call is in-flight — disables button and shows loading label */
+  isUndoing?: boolean
   /** US-4.3: Disable animation globally (accessibility setting) */
   animationEnabled?: boolean
   /** Controls which timers are shown. Defaults to 'nurse'. */
   viewMode?: BedCardViewMode
+  /** US-16.2: true when this bed has a write queued for offline sync */
+  isQueuedOffline?: boolean
 }
 
 export const BedCard = memo(function BedCard({
-  bed, onClick, onContextMenu, onReasonSelect,
-  showUpdated = false, errorMessage = null,
-  searchQuery = '', showUndo = false, onUndo, undoTimerSeconds = 0,
-  animationEnabled = true,
-  viewMode = 'nurse',
+  bed, onClick, onContextMenu, onReasonSelect, showUpdated = false, errorMessage = null,
+  searchQuery = '', showUndo = false, onUndo, undoTimerSeconds = 0, animationEnabled = true,
+  isUndoing = false, isQueuedOffline = false,
 }: BedCardProps) {
   const rawStageName = bed.currentStage?.name || 'Empty'
   const stageName = rawStageName === 'Cleaning' ? 'In Cleaning' : rawStageName
@@ -84,16 +79,17 @@ export const BedCard = memo(function BedCard({
       tabIndex={0}
       aria-label={`Bed ${bed.bedNumber}, ${stageName}${isOccupied ? ', Occupied' : ', Available'}${isDelayed ? ', Delayed' : ''}${isEscalated ? ', Escalated' : ''}${isBottleneck ? ', Disposition Bottleneck' : ''}`}
       className={cn(
-        'relative overflow-hidden transition-all cursor-pointer sm:hover:scale-105 sm:hover:shadow-lg active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500',
+        'relative overflow-hidden transition-all cursor-pointer sm:hover:scale-105 sm:hover:shadow-lg active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
         colorClasses.bg,
         colorClasses.border,
         'border-2',
-        isVirtual && 'ring-2 ring-purple-500 border-purple-700',
-        isTemporary && !isVirtual && 'ring-2 ring-orange-500 border-orange-700',
-        isDelayed && 'ring-2 ring-red-500',
-        isDelayed && showPulse && 'motion-safe:animate-pulse',
-        isBottleneck && !isDelayed && 'ring-2 ring-amber-500',
-        isBottleneck && !isDelayed && showPulse && 'motion-safe:animate-pulse',
+        isVirtual && 'ring-2 ring-status-virtual border-status-virtual',
+        isTemporary && !isVirtual && 'ring-2 ring-status-temporary border-status-temporary',
+        isDelayed && !isEscalated && 'ring-2 ring-destructive',
+        isDelayed && !isEscalated && showPulse && 'animate-pulse-slow',
+        isEscalated && 'ring-2 ring-status-escalated animate-glow-escalated',
+        isBottleneck && !isDelayed && !isEscalated && 'ring-2 ring-status-cleaning',
+        isBottleneck && !isDelayed && !isEscalated && showPulse && 'animate-pulse-slow',
       )}
       onClick={handleClick}
       onKeyDown={(e) => {
@@ -119,29 +115,32 @@ export const BedCard = memo(function BedCard({
           </h3>
           {isOccupied && !isDelayed && (
             <div className="flex h-2 w-2" role="status" aria-label="Occupied active indicator">
-              <span className="animate-ping absolute inline-flex h-2 w-2 rounded-full bg-emerald-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+              <span className="animate-ping absolute inline-flex h-2 w-2 rounded-full bg-primary opacity-75" />
+              <span className="relative inline-flex rounded-full h-2 w-2 bg-primary" />
             </div>
           )}
         </div>
         <div className="space-y-1">
-          <p className="text-xs text-zinc-500 uppercase tracking-wider">Current Stage</p>
+          <p className="text-xs text-muted-foreground uppercase tracking-wider">Current Stage</p>
           <div className="flex items-center gap-1.5">
             <StageIcon colorCode={stageColor} className={cn('h-4 w-4', colorClasses.text)} />
             <p className={cn('text-sm font-semibold', colorClasses.text)}>{highlightMatch(stageName, searchQuery)}</p>
           </div>
-          {onContextMenu && <p className="text-[10px] text-zinc-500">Tap or right-click to update stage</p>}
-          {showUpdated && <p className="text-[10px] text-emerald-400" role="status">Updated</p>}
-          {errorMessage && <p className="text-[10px] text-red-400" role="alert">{errorMessage}</p>}
+          {onContextMenu && <p className="text-[10px] text-muted-foreground">Tap or right-click to update stage</p>}
+          {showUpdated && <p className="text-[10px] text-status-occupied" role="status">Updated</p>}
+          {isQueuedOffline && (
+            <p className="text-[10px] text-amber-500 font-medium" role="status" aria-label="Update queued — will sync when reconnected">
+              ⏳ Pending sync
+            </p>
+          )}
+          {errorMessage && <p className="text-[10px] text-destructive" role="alert">{errorMessage}</p>}
           {showUndo && onUndo && (
-            <div className="mt-2 flex items-center gap-2">
-              <button
-                className="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white text-xs rounded transition-colors font-semibold shadow focus:ring-2 focus:ring-blue-400 focus:outline-none"
-                onClick={e => { e.stopPropagation(); onUndo(); }}
-                aria-label={`Undo last action (expires in ${undoTimerSeconds} seconds)`}
-              >Undo</button>
-              <span className="text-xs text-zinc-400" aria-hidden="true">({undoTimerSeconds}s)</span>
-            </div>
+            <BedCardUndoSection
+              show={showUndo}
+              onUndo={onUndo}
+              isUndoing={isUndoing}
+              timerSeconds={undoTimerSeconds}
+            />
           )}
           {isBottleneck && (
             <BedBottleneckInfo
@@ -154,14 +153,14 @@ export const BedCard = memo(function BedCard({
         </div>
 
         {isOccupied && bed.lastStageChange && (
-          <div className="pt-2 border-t border-zinc-700/50 space-y-2">
+          <div className="pt-2 border-t border-border space-y-2">
             {/* In Stage timer — shown for both nurse and supervisor */}
             <div className="flex items-center gap-2">
-              <Clock className="h-4 w-4 text-zinc-500" aria-hidden="true" />
+              <Clock className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
               <div className="flex-1">
-                <p className="text-xs text-zinc-500">In Stage</p>
+                <p className="text-xs text-muted-foreground">In Stage</p>
                 <p
-                  className={cn('text-lg font-bold', isDelayed ? 'text-red-400' : 'text-zinc-300')}
+                  className={cn('text-lg font-bold', isDelayed ? 'text-destructive' : 'text-foreground')}
                   aria-label={`Time in current stage: ${stageTime}`}
                   suppressHydrationWarning
                 >
@@ -172,11 +171,11 @@ export const BedCard = memo(function BedCard({
             {/* Patient Total — shown for all roles */}
             {bed.patientStartTime && (
               <div className="flex items-center gap-2">
-                <Clock className="h-4 w-4 text-zinc-400" aria-hidden="true" />
+                <Clock className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
                 <div className="flex-1">
-                  <p className="text-xs text-zinc-400">Patient Total</p>
+                  <p className="text-xs text-muted-foreground">Patient Total</p>
                   <p
-                    className={cn('text-sm font-semibold', isDelayed ? 'text-red-300' : 'text-zinc-400')}
+                    className={cn('text-sm font-semibold', isDelayed ? 'text-destructive' : 'text-muted-foreground')}
                     aria-label={`Total patient time: ${patientTotalTime}`}
                     suppressHydrationWarning
                   >
@@ -187,14 +186,11 @@ export const BedCard = memo(function BedCard({
             )}
           </div>
         )}
-        {isCleaning && (
-          <CleaningActions
-            lastStageChange={bed.lastStageChange} />
-        )}
+        {isCleaning && <CleaningActions lastStageChange={bed.lastStageChange} />}
         {!isOccupied && !isCleaning && (
-          <div className="pt-2 border-t border-zinc-700/50">
-            <p className="text-xs text-zinc-500">Status</p>
-            <p className="text-sm font-medium text-zinc-400">Available</p>
+          <div className="pt-2 border-t border-border">
+            <p className="text-xs text-muted-foreground">Status</p>
+            <p className="text-sm font-medium text-muted-foreground">Available</p>
           </div>
         )}
       </CardContent>

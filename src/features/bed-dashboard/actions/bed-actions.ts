@@ -10,6 +10,7 @@ import { logAudit } from '@/shared/lib/audit'
 import { validateTransition } from '../lib/stage-validation'
 import { headers } from 'next/headers'
 import { getClientIpFromHeaders } from '@/shared/lib/request-ip'
+import { detectPii, redactPii } from '@/shared/lib/pii-detector'
 
 /**
  * Update bed stage (US-2.1, US-2.2)
@@ -24,12 +25,15 @@ export async function updateBedStage(input: UpdateBedStageInput): Promise<{
   success: boolean
   data?: Awaited<ReturnType<typeof updateBedStageInDB>>
   error?: string
-  reason?: string // Why transition wasn't allowed or why override is needed
-  requiresOverride?: boolean // If true, transition needs supervisor approval
+  reason?: string
+  requiresOverride?: boolean
   errors?: Record<string, string[]>
+  /** US-16.4: true when bed state changed since the client queued this operation */
+  conflict?: boolean
+  serverStageId?: string | null
 }> {
   try {
-    const session = await requireWriteRole(['nurse', 'supervisor', 'admin', 'housekeeping'], {
+    const session = await requireWriteRole('beds', {
       actionType: 'UPDATE',
       entityType: 'bed',
       entityId: input.bedId,
@@ -45,6 +49,40 @@ export async function updateBedStage(input: UpdateBedStageInput): Promise<{
       }
     }
 
+    // US-17.7: Backend PII enforcement — reject if PII detected in free-text fields
+    // This runs regardless of frontend validation to prevent bypass via direct API calls.
+    const freeTextFields: Array<{ field: string; value: string | undefined }> = [
+      { field: 'notes', value: result.data.notes },
+      { field: 'overrideReason', value: result.data.overrideReason },
+    ]
+    for (const { field, value } of freeTextFields) {
+      if (!value) continue
+      const pii = detectPii(value)
+      if (pii.hasPii) {
+        await logAudit({
+          actionType: 'PII_BLOCKED',
+          entityType: 'bed',
+          entityId: result.data.bedId,
+          performedBy: session.userId,
+          metadata: {
+            field,
+            detectedCategories: pii.summary,
+            redactedValue: redactPii(value),
+          },
+        })
+        logger.warn('PII detected and blocked in bed stage update', {
+          userId: session.userId,
+          bedId: result.data.bedId,
+          field,
+          categories: pii.summary,
+        })
+        return {
+          success: false,
+          error: `Field "${field}" contains patient information (${pii.summary}). Remove it before submitting.`,
+        }
+      }
+    }
+
     // IDOR FIX: Ward-level access control (checkWardAccess in bed-queries.ts)
     const wardError = await checkWardAccess(session.userId, result.data.bedId, session.role)
     if (wardError) {
@@ -52,16 +90,29 @@ export async function updateBedStage(input: UpdateBedStageInput): Promise<{
       return { success: false, error: wardError }
     }
 
-    // NEW: Get current bed to validate transition
     const bed = await getBedById(result.data.bedId)
     if (!bed) {
-      return {
-        success: false,
-        error: 'Bed not found',
-      }
+      return { success: false, error: 'Bed not found' }
     }
 
-    // NEW: Validate stage transition (US-2.2)
+    // US-16.4: Conflict detection — bed may have been moved by another user while offline.
+    // Compare expected stage (what client saw when queuing) vs actual current stage.
+    if (result.data.expectedStageId && bed.currentStageId !== result.data.expectedStageId) {
+      await logAudit({
+        actionType: 'SYNC_CONFLICT',
+        entityType: 'stage_transition',
+        entityId: result.data.bedId,
+        performedBy: session.userId,
+        changes: {
+          expectedStageId: result.data.expectedStageId,
+          actualStageId: bed.currentStageId,
+          enqueuedAt: result.data.enqueuedAt,
+        },
+      }).catch(() => {})
+      return { success: false, conflict: true, serverStageId: bed.currentStageId ?? '' }
+    }
+
+    // Validate stage transition (US-2.2)
     const validationResult = await validateTransition(
       bed.currentStageId,
       result.data.toStageId,
