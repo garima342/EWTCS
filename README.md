@@ -7,6 +7,10 @@
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-14+-blue)](https://www.postgresql.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
+
+<img width="1280" height="750" alt="1" src="https://github.com/user-attachments/assets/5e7a92b3-4691-4c82-b6b6-5edf3916cdbe" />
+
+
 ---
 
 ## 📋 Problem & Solution
